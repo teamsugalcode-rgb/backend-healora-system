@@ -1,0 +1,34 @@
+# Healora — local PostgreSQL for development.
+#
+# Values come from .env in this folder (Docker Compose reads it automatically),
+# falling back to the defaults below. They match DATABASE_URL in .env.example.
+#
+#   docker compose up -d        start the database
+#   docker compose ps           check it is "healthy"
+#   docker compose logs -f      follow logs
+#   docker compose down         stop (data is kept)
+#   docker compose down -v      stop AND delete all data
+
+name: healora
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: healora-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-healora}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-healora_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-healora}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - healora_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  healora_pgdata:

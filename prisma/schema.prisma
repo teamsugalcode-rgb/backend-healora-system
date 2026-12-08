@@ -1,0 +1,582 @@
+// Healora — Clinic Management and Patient Portal
+// Data model follows section 7 of the System Requirements Specification.
+// Rule (7.2): clinical records are never hard-deleted; they are deactivated or amended.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ---------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------
+
+enum Role {
+  PATIENT
+  DOCTOR
+  RECEPTIONIST
+  NURSE
+  LAB_STAFF
+  ADMIN
+}
+
+enum UserStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  LOCKED
+  INACTIVE
+}
+
+enum Sex {
+  MALE
+  FEMALE
+}
+
+enum HealthItemType {
+  ALLERGY
+  CONDITION
+  MEDICATION
+}
+
+enum AppointmentStatus {
+  PENDING
+  CONFIRMED
+  CHECKED_IN
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+enum AppointmentType {
+  NEW
+  FOLLOW_UP
+  LAB_REVIEW
+}
+
+enum VisitStatus {
+  OPEN
+  FINALIZED
+}
+
+enum PrescriptionStatus {
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+enum LabOrderStatus {
+  ORDERED
+  SPECIMEN_COLLECTED
+  IN_PROGRESS
+  RESULTED
+  RELEASED
+  CANCELLED
+}
+
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+  SMS
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+enum OtpPurpose {
+  VERIFY_EMAIL
+  VERIFY_MOBILE
+  LOGIN_2FA
+  PASSWORD_RESET
+}
+
+enum PrivacyRequestType {
+  DATA_COPY
+  CORRECTION
+  WITHDRAW_CONSENT
+}
+
+enum PrivacyRequestStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  REJECTED
+}
+
+// ---------------------------------------------------------------
+// Accounts
+// ---------------------------------------------------------------
+
+model User {
+  id                  String     @id @default(uuid())
+  role                Role
+  email               String     @unique
+  mobile              String     @unique
+  passwordHash        String
+  firstName           String
+  lastName            String
+  status              UserStatus @default(PENDING_VERIFICATION)
+  emailVerifiedAt     DateTime?
+  mobileVerifiedAt    DateTime?
+  twoFactorEnabled    Boolean    @default(false)
+  failedLoginAttempts Int        @default(0)
+  lockedAt            DateTime?
+  refreshTokenHash    String?
+  lastActivityAt      DateTime?
+  lastLoginAt         DateTime?
+  notifyEmail         Boolean    @default(true)
+  notifySms           Boolean    @default(true)
+  deactivatedAt       DateTime?
+  createdAt           DateTime   @default(now())
+  updatedAt           DateTime   @updatedAt
+
+  patient       Patient?
+  doctor        Doctor?
+  otps          Otp[]
+  notifications Notification[]
+  auditLogs     AuditLog[]
+
+  createdAppointments Appointment[]    @relation("AppointmentCreatedBy")
+  vitalsRecorded      Vitals[]         @relation("VitalsRecordedBy")
+  amendments          VisitAmendment[] @relation("AmendmentAuthor")
+  labResulted         LabOrder[]       @relation("LabResultedBy")
+  labReleased         LabOrder[]       @relation("LabReleasedBy")
+  healthVerified      HealthItem[]     @relation("HealthItemVerifiedBy")
+
+  @@index([role, status])
+}
+
+model Otp {
+  id         String     @id @default(uuid())
+  userId     String
+  purpose    OtpPurpose
+  codeHash   String
+  expiresAt  DateTime
+  consumedAt DateTime?
+  attempts   Int        @default(0)
+  createdAt  DateTime   @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId, purpose])
+}
+
+// ---------------------------------------------------------------
+// Patients
+// ---------------------------------------------------------------
+
+model Patient {
+  id                       String    @id @default(uuid())
+  patientCode              String    @unique
+  userId                   String?   @unique
+  firstName                String
+  middleName               String?
+  lastName                 String
+  birthDate                DateTime  @db.Date
+  sex                      Sex
+  mobile                   String
+  email                    String?
+  address                  String?
+  emergencyContactName     String?
+  emergencyContactPhone    String?
+  emergencyContactRelation String?
+  consentGivenAt           DateTime?
+  consentVersion           String?
+  consentWithdrawnAt       DateTime?
+  isActive                 Boolean   @default(true)
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
+
+  user            User?            @relation(fields: [userId], references: [id])
+  healthItems     HealthItem[]
+  appointments    Appointment[]
+  visits          Visit[]
+  prescriptions   Prescription[]
+  labOrders       LabOrder[]
+  privacyRequests PrivacyRequest[]
+
+  @@index([lastName, firstName])
+  @@index([birthDate])
+}
+
+// Allergies, existing conditions, and current medications (FR-2.2)
+model HealthItem {
+  id           String         @id @default(uuid())
+  patientId    String
+  type         HealthItemType
+  name         String
+  details      String?
+  verifiedById String?
+  verifiedAt   DateTime?
+  isActive     Boolean        @default(true)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  patient    Patient @relation(fields: [patientId], references: [id])
+  verifiedBy User?   @relation("HealthItemVerifiedBy", fields: [verifiedById], references: [id])
+
+  @@index([patientId, type])
+}
+
+model PrivacyRequest {
+  id         String               @id @default(uuid())
+  patientId  String
+  type       PrivacyRequestType
+  details    String?
+  status     PrivacyRequestStatus @default(OPEN)
+  response   String?
+  resolvedAt DateTime?
+  createdAt  DateTime             @default(now())
+  updatedAt  DateTime             @updatedAt
+
+  patient Patient @relation(fields: [patientId], references: [id])
+}
+
+// ---------------------------------------------------------------
+// Doctors and schedules
+// ---------------------------------------------------------------
+
+model Doctor {
+  id              String   @id @default(uuid())
+  userId          String   @unique
+  specialty       String
+  licenseNumber   String
+  ptrNumber       String?
+  s2Number        String?
+  bio             String?
+  consultationFee Decimal? @db.Decimal(10, 2)
+  signatureData   String? // data URL of the doctor's signature image (FR-6.9)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user          User                @relation(fields: [userId], references: [id])
+  schedules     DoctorSchedule[]
+  blockedDates  DoctorBlockedDate[]
+  appointments  Appointment[]
+  visits        Visit[]
+  prescriptions Prescription[]
+  labOrders     LabOrder[]          @relation("LabOrderedBy")
+
+  @@index([specialty])
+}
+
+// Weekly working hours. dayOfWeek: 0 = Sunday … 6 = Saturday. Times are "HH:mm" in clinic time (PST).
+model DoctorSchedule {
+  id          String   @id @default(uuid())
+  doctorId    String
+  dayOfWeek   Int
+  startTime   String
+  endTime     String
+  slotMinutes Int      @default(30)
+  breakStart  String?
+  breakEnd    String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  doctor Doctor @relation(fields: [doctorId], references: [id])
+
+  @@unique([doctorId, dayOfWeek])
+}
+
+model DoctorBlockedDate {
+  id          String   @id @default(uuid())
+  doctorId    String
+  date        DateTime @db.Date
+  reason      String?
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  doctor Doctor @relation(fields: [doctorId], references: [id])
+
+  @@unique([doctorId, date])
+}
+
+// ---------------------------------------------------------------
+// Appointments
+// ---------------------------------------------------------------
+
+model Appointment {
+  id            String            @id @default(uuid())
+  referenceNo   String            @unique
+  patientId     String
+  doctorId      String
+  startAt       DateTime
+  endAt         DateTime
+  reason        String
+  type          AppointmentType   @default(NEW)
+  status        AppointmentStatus @default(PENDING)
+  // "<doctorId>|<startAt ISO>" while the appointment holds the slot; null once cancelled or no-show.
+  // The unique index makes double-booking impossible, even for simultaneous requests (FR-3.4).
+  activeSlotKey String?           @unique
+  source        String            @default("ONLINE") // ONLINE | WALK_IN | PHONE
+  queueNumber   Int?
+  checkedInAt   DateTime?
+  completedAt   DateTime?
+  cancelledAt   DateTime?
+  cancelReason  String?
+  createdById   String
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  patient   Patient @relation(fields: [patientId], references: [id])
+  doctor    Doctor  @relation(fields: [doctorId], references: [id])
+  createdBy User    @relation("AppointmentCreatedBy", fields: [createdById], references: [id])
+  visit     Visit?
+
+  @@index([doctorId, startAt])
+  @@index([patientId, startAt])
+  @@index([status, startAt])
+}
+
+// ---------------------------------------------------------------
+// Consultations
+// ---------------------------------------------------------------
+
+model Visit {
+  id             String      @id @default(uuid())
+  appointmentId  String?     @unique
+  patientId      String
+  doctorId       String
+  status         VisitStatus @default(OPEN)
+  chiefComplaint String?
+  notes          String?
+  diagnosis      String?
+  treatmentPlan  String?
+  internalNotes  String? // never shown to the patient (FR-5.5)
+  finalizedAt    DateTime?
+  createdById    String
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  appointment   Appointment?     @relation(fields: [appointmentId], references: [id])
+  patient       Patient          @relation(fields: [patientId], references: [id])
+  doctor        Doctor           @relation(fields: [doctorId], references: [id])
+  vitals        Vitals[]
+  amendments    VisitAmendment[]
+  prescriptions Prescription[]
+  labOrders     LabOrder[]
+
+  @@index([patientId, createdAt])
+}
+
+model Vitals {
+  id              String   @id @default(uuid())
+  visitId         String
+  bpSystolic      Int?
+  bpDiastolic     Int?
+  temperatureC    Float?
+  pulseRate       Int?
+  respiratoryRate Int?
+  weightKg        Float?
+  heightCm        Float?
+  bmi             Float?
+  notes           String?
+  recordedById    String
+  recordedAt      DateTime @default(now())
+
+  visit      Visit @relation(fields: [visitId], references: [id])
+  recordedBy User  @relation("VitalsRecordedBy", fields: [recordedById], references: [id])
+}
+
+// Edits to finalized records keep the original value and author (FR-5.4)
+model VisitAmendment {
+  id            String   @id @default(uuid())
+  visitId       String
+  field         String
+  previousValue String?
+  newValue      String?
+  reason        String
+  authorId      String
+  createdAt     DateTime @default(now())
+
+  visit  Visit @relation(fields: [visitId], references: [id])
+  author User  @relation("AmendmentAuthor", fields: [authorId], references: [id])
+}
+
+// ---------------------------------------------------------------
+// Prescriptions
+// ---------------------------------------------------------------
+
+model Prescription {
+  id            String             @id @default(uuid())
+  referenceCode String             @unique
+  visitId       String?
+  patientId     String
+  doctorId      String
+  status        PrescriptionStatus @default(ACTIVE)
+  notes         String?
+  isControlled  Boolean            @default(false)
+  statusReason  String?
+  issuedAt      DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  visit   Visit?             @relation(fields: [visitId], references: [id])
+  patient Patient            @relation(fields: [patientId], references: [id])
+  doctor  Doctor             @relation(fields: [doctorId], references: [id])
+  items   PrescriptionItem[]
+
+  @@index([patientId, issuedAt])
+}
+
+model PrescriptionItem {
+  id             String  @id @default(uuid())
+  prescriptionId String
+  genericName    String
+  brandName      String?
+  dosage         String
+  frequency      String
+  duration       String
+  quantity       String
+  instructions   String?
+
+  prescription Prescription @relation(fields: [prescriptionId], references: [id])
+}
+
+// ---------------------------------------------------------------
+// Laboratory
+// ---------------------------------------------------------------
+
+model LabTest {
+  id           String   @id @default(uuid())
+  code         String   @unique
+  name         String
+  category     String?
+  specimenType String?
+  isSensitive  Boolean  @default(false) // e.g. HIV, pregnancy — in-clinic release by default (FR-7.11)
+  autoRelease  Boolean  @default(false) // released without doctor review (FR-7.5)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  parameters LabTestParameter[]
+  orders     LabOrder[]
+}
+
+model LabTestParameter {
+  id        String  @id @default(uuid())
+  labTestId String
+  name      String
+  unit      String?
+  refLow    Float?
+  refHigh   Float?
+  refText   String?
+  sortOrder Int     @default(0)
+
+  labTest LabTest @relation(fields: [labTestId], references: [id])
+}
+
+model LabOrder {
+  id                  String         @id @default(uuid())
+  orderNo             String         @unique
+  visitId             String?
+  patientId           String
+  doctorId            String
+  labTestId           String
+  status              LabOrderStatus @default(ORDERED)
+  clinicalNotes       String?
+  specimenCollectedAt DateTime?
+  resultedAt          DateTime?
+  resultedById        String?
+  remarks             String?
+  interpretation      String? // doctor's note, visible to the patient (FR-7.9)
+  inClinicOnly        Boolean        @default(false)
+  releasedAt          DateTime?
+  releasedById        String?
+  fileName            String?
+  fileMime            String?
+  fileStorageKey      String?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  visit      Visit?           @relation(fields: [visitId], references: [id])
+  patient    Patient          @relation(fields: [patientId], references: [id])
+  doctor     Doctor           @relation("LabOrderedBy", fields: [doctorId], references: [id])
+  labTest    LabTest          @relation(fields: [labTestId], references: [id])
+  resultedBy User?            @relation("LabResultedBy", fields: [resultedById], references: [id])
+  releasedBy User?            @relation("LabReleasedBy", fields: [releasedById], references: [id])
+  values     LabResultValue[]
+
+  @@index([status, createdAt])
+  @@index([patientId, createdAt])
+}
+
+model LabResultValue {
+  id            String  @id @default(uuid())
+  labOrderId    String
+  parameterName String
+  value         String
+  unit          String?
+  refLow        Float?
+  refHigh       Float?
+  refText       String?
+  isAbnormal    Boolean @default(false)
+  flag          String? // H or L
+  sortOrder     Int     @default(0)
+
+  labOrder LabOrder @relation(fields: [labOrderId], references: [id])
+}
+
+// ---------------------------------------------------------------
+// Notifications, settings, audit
+// ---------------------------------------------------------------
+
+model Notification {
+  id        String              @id @default(uuid())
+  userId    String
+  channel   NotificationChannel
+  type      String
+  title     String
+  message   String
+  link      String?
+  status    NotificationStatus  @default(PENDING)
+  dedupeKey String?             @unique
+  sentAt    DateTime?
+  readAt    DateTime?
+  error     String?
+  createdAt DateTime            @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId, channel, createdAt])
+}
+
+model Setting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+// Atomic counters for human-readable numbers (patient codes, order numbers)
+model Counter {
+  key   String @id
+  value Int    @default(0)
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  action    String // VIEW, CREATE, UPDATE, RELEASE, LOGIN, LOGIN_FAILED, ACCESS_DENIED, …
+  entity    String
+  entityId  String?
+  patientId String?
+  details   Json?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([createdAt])
+  @@index([patientId, createdAt])
+  @@index([userId, createdAt])
+  @@index([entity, entityId])
+}
